@@ -1,0 +1,11 @@
+name: weaknet_cli
+description: WeakNet 命令行与 MCP 入口：通过 adb forward 驱动设备上 App 的本地控制面。
+publish_to: none
+version: 1.0.0
+
+environment:
+  sdk: ^3.5.0
+
+dependencies:
+  # 子命令与参数解析
+  args: ^2.5.0

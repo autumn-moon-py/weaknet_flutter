@@ -1,0 +1,7 @@
+// PacketTunnel 扩展的构建设置。
+//
+// 扩展的版本号必须与主 App 一致，否则 App Store Connect 会以版本不匹配拒绝上传
+// （ITMS-90473 一类错误）。这里直接复用 Flutter 生成的 xcconfig —— 其中定义了
+// FLUTTER_BUILD_NAME / FLUTTER_BUILD_NUMBER，由 pubspec.yaml 的 version 字段驱动，
+// 与 Runner target 的做法保持一致，改版本只需改一处。
+#include "../Flutter/Generated.xcconfig"
