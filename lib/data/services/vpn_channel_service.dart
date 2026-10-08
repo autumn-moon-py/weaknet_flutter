@@ -14,8 +14,6 @@ class VpnChannelService {
   /// 缓存成单一广播流后，界面与控制面可安全共享。
   late final Stream<channel.WeakNetStats> _stats = _vpn.stats();
 
-  Future<List<channel.WeakNetPreset>> fetchPresets() => _vpn.getPresets();
-
   Future<channel.WeakNetCapabilities> fetchCapabilities() =>
       _vpn.getCapabilities();
 

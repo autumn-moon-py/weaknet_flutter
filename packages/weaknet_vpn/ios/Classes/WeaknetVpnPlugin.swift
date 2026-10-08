@@ -45,10 +45,6 @@ public class WeaknetVpnPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
         "packageLabel": "App",
       ])
 
-    case "getPresets":
-      // 预设定义将在任务 D1 迁到 Dart 侧，届时本方法会被移除
-      result([])
-
     case "isRunning":
       result(tunnel.isRunning)
 

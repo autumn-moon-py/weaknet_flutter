@@ -2,110 +2,6 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 
-/// 网络条件参数，与原生 `NetworkCondition` 对齐（MVP 只用到其中一部分）。
-class WeakNetCondition {
-  const WeakNetCondition({
-    this.delayMs = 0,
-    this.jitterMs = 0,
-    this.packetLossPercent = 0,
-    this.uploadSpeedKbps = 0,
-    this.downloadSpeedKbps = 0,
-    this.duplicatePercent = 0,
-    this.reorderBufferSize = 0,
-    this.tamperPercent = 0,
-    this.disconnectEnabled = false,
-    this.disconnectIntervalMs = 30000,
-    this.disconnectDurationMs = 2000,
-    this.dnsFaultType = 'NONE',
-    this.dnsHijackIp = '1.2.3.4',
-  });
-
-  final int delayMs;
-  final int jitterMs;
-  final int packetLossPercent;
-  final int uploadSpeedKbps;
-  final int downloadSpeedKbps;
-  final int duplicatePercent;
-  final int reorderBufferSize;
-  final int tamperPercent;
-  final bool disconnectEnabled;
-  final int disconnectIntervalMs;
-  final int disconnectDurationMs;
-  final String dnsFaultType;
-  final String dnsHijackIp;
-
-  factory WeakNetCondition.fromMap(Map<dynamic, dynamic> map) {
-    int asInt(String key) => (map[key] as num?)?.toInt() ?? 0;
-    return WeakNetCondition(
-      delayMs: asInt('delayMs'),
-      jitterMs: asInt('jitterMs'),
-      packetLossPercent: asInt('packetLossPercent'),
-      uploadSpeedKbps: asInt('uploadSpeedKbps'),
-      downloadSpeedKbps: asInt('downloadSpeedKbps'),
-      duplicatePercent: asInt('duplicatePercent'),
-      reorderBufferSize: asInt('reorderBufferSize'),
-      tamperPercent: asInt('tamperPercent'),
-      disconnectEnabled: map['disconnectEnabled'] as bool? ?? false,
-      disconnectIntervalMs:
-          (map['disconnectIntervalMs'] as num?)?.toInt() ?? 30000,
-      disconnectDurationMs:
-          (map['disconnectDurationMs'] as num?)?.toInt() ?? 2000,
-      dnsFaultType: map['dnsFaultType'] as String? ?? 'NONE',
-      dnsHijackIp: map['dnsHijackIp'] as String? ?? '1.2.3.4',
-    );
-  }
-}
-
-/// 一个弱网预设（12 个内置场景之一）。
-class WeakNetPreset {
-  const WeakNetPreset({
-    required this.id,
-    required this.name,
-    this.icon = '',
-    this.description = '',
-    this.condition = const WeakNetCondition(),
-    this.group = 'general',
-    this.axis = '',
-    this.code = '',
-    this.delayModel,
-    this.lossModel,
-  });
-
-  final String id;
-  final String name;
-  final String icon;
-  final String description;
-  final WeakNetCondition condition;
-
-  /// 分组："general"（通用场景）或 "monitor"（视频监控专项阶梯）。
-  final String group;
-
-  /// 阶梯所属轴标题；非阶梯项为空。
-  final String axis;
-
-  /// 阶梯编号，如 "A1"；非阶梯项为空。
-  final String code;
-
-  /// 该预设自带的模型覆盖；null 表示沿用设置里的全局值。
-  final String? delayModel;
-  final String? lossModel;
-
-  factory WeakNetPreset.fromMap(Map<dynamic, dynamic> map) => WeakNetPreset(
-        id: map['id'] as String,
-        name: map['name'] as String,
-        icon: map['icon'] as String? ?? '',
-        description: map['description'] as String? ?? '',
-        group: map['group'] as String? ?? 'general',
-        axis: map['axis'] as String? ?? '',
-        code: map['code'] as String? ?? '',
-        delayModel: map['delayModel'] as String?,
-        lossModel: map['lossModel'] as String?,
-        condition: WeakNetCondition.fromMap(
-          (map['condition'] as Map<dynamic, dynamic>?) ?? const {},
-        ),
-      );
-}
-
 /// 实时流量统计，约 1Hz 从原生推送。
 class WeakNetStats {
   const WeakNetStats({
@@ -213,14 +109,6 @@ class WeakNetVpn {
     final raw =
         await _method.invokeMethod<Map<dynamic, dynamic>>('getCapabilities');
     return WeakNetCapabilities.fromMap(raw ?? const {});
-  }
-
-  /// 读取 12 个内置预设。
-  Future<List<WeakNetPreset>> getPresets() async {
-    final raw = await _method.invokeMethod<List<dynamic>>('getPresets');
-    return (raw ?? const <dynamic>[])
-        .map((e) => WeakNetPreset.fromMap(e as Map<dynamic, dynamic>))
-        .toList(growable: false);
   }
 
   /// 申请系统 VPN 授权，已授权时直接返回 true。
