@@ -24,8 +24,10 @@ Future<void> main() async {
   final profileRepository = ProfileRepository(prefs);
   final settingsRepository = SettingsRepository(prefs);
 
-  // 仅 debug 构建开放控制面；release 包里不存在这个端口
-  if (kDebugMode) {
+  // 仅 debug 构建开放控制面；自动化场景用 release 包时，
+  // 可用 --dart-define=WEAKNET_CONTROL=true 显式打开（仍只监听 127.0.0.1）。
+  const forceControl = bool.fromEnvironment('WEAKNET_CONTROL', defaultValue: false);
+  if (kDebugMode || forceControl) {
     _controlServer = await ControlServer.start(
       vpn: vpnRepository,
       profiles: profileRepository,

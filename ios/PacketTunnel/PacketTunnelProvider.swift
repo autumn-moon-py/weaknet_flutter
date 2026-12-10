@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import NetworkExtension
 
 /// WeakNet 的 Packet Tunnel 扩展入口。
@@ -14,6 +15,8 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     private let statsQueue = DispatchQueue(label: "com.awu.weaknet.stats")
     private var statsTimer: DispatchSourceTimer?
     private var startedAt: Double?
+    /// 扩展内置控制面；App 被挂起后脚本仍可经它切档（见 ControlListener）
+    private var controlListener: ControlListener?
 
     override func startTunnel(options: [String: NSObject]?, completionHandler: @escaping (Error?) -> Void) {
         startedAt = Date().timeIntervalSince1970
@@ -54,12 +57,14 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
                 processor?.processPacket(data)
             }
             self.startStatsTimer(processor: processor)
+            self.startControlListener()
             completionHandler(nil)
         }
     }
 
     override func stopTunnel(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
         stopStatsTimer()
+        stopControlListener()
         packetChannel?.stop()
         packetProcessor?.shutdown()
         packetChannel = nil
@@ -92,21 +97,14 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         case "setCondition":
             // 运行中即时生效：重建管线并替换，不重启隧道
             let profileId = json?["profileId"] as? String
-            let delayModelWire = json?["delayModel"] as? String ?? TunnelState.shared.delayModel
-            let lossModelWire = json?["lossModel"] as? String ?? TunnelState.shared.lossModel
-            let conditionMap = json?["condition"] as? [String: Any] ?? [:]
-            let pipeline = ManipulationPipeline(
-                condition: NetworkCondition.fromMap(conditionMap),
-                delayModel: DelayModel(wire: delayModelWire),
-                lossModel: LossModel(wire: lossModelWire)
+            let ok = applyCondition(
+                profileId: profileId,
+                delayModel: json?["delayModel"] as? String,
+                lossModel: json?["lossModel"] as? String,
+                conditionMap: json?["condition"] as? [String: Any] ?? [:]
             )
-            let processor = packetProcessor
-            processor?.updatePipeline(pipeline)
-            TunnelState.shared.activeProfileId = profileId
-            TunnelState.shared.delayModel = delayModelWire
-            TunnelState.shared.lossModel = lossModelWire
             let ack: [String: Any] = [
-                "ok": processor != nil,
+                "ok": ok,
                 "profileId": profileId ?? "",
             ]
             completionHandler(try? JSONSerialization.data(withJSONObject: ack))
@@ -121,6 +119,41 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         default:
             completionHandler(nil)
         }
+    }
+
+    /// 应用一份网络条件（运行中即时生效）。
+    /// handleAppMessage 的 "setCondition" 与扩展内置控制面共用这一条路径，避免两套实现。
+    @discardableResult
+    func applyCondition(
+        profileId: String?,
+        delayModel: String?,
+        lossModel: String?,
+        conditionMap: [String: Any]
+    ) -> Bool {
+        let delayWire = delayModel ?? TunnelState.shared.delayModel
+        let lossWire = lossModel ?? TunnelState.shared.lossModel
+        let pipeline = ManipulationPipeline(
+            condition: NetworkCondition.fromMap(conditionMap),
+            delayModel: DelayModel(wire: delayWire),
+            lossModel: LossModel(wire: lossWire)
+        )
+        let processor = packetProcessor
+        processor?.updatePipeline(pipeline)
+        TunnelState.shared.activeProfileId = profileId
+        TunnelState.shared.delayModel = delayWire
+        TunnelState.shared.lossModel = lossWire
+        return processor != nil
+    }
+
+    private func startControlListener() {
+        let listener = ControlListener(provider: self)
+        listener.start()
+        controlListener = listener
+    }
+
+    private func stopControlListener() {
+        controlListener?.stop()
+        controlListener = nil
     }
 
     // MARK: - 统计采样与回传
@@ -166,5 +199,145 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         snapshot["startedAt"] = startedAt ?? 0
         snapshot["heartbeatAt"] = Date().timeIntervalSince1970
         AppGroup.writeStats(snapshot)
+    }
+}
+
+/// 扩展内置的最小控制面（127.0.0.1:8788）。
+///
+/// 背景：主 App 的控制面跑在 Flutter 引擎里（127.0.0.1:8787），App 一旦被 iOS 挂起
+/// 即不可达；而隧道运行期间扩展进程常驻。自动化脚本因此改从扩展侧切档：
+/// 起步仍由 App 拉起隧道（一次性授权），之后切档全部走这里，App 可留在后台。
+///
+/// 语义与 handleAppMessage 的 "setCondition" 完全一致，不引入第二套实现。
+final class ControlListener {
+    static let port: UInt16 = 8788
+
+    private static let queue = DispatchQueue(label: "com.awu.weaknet.control")
+    private weak var provider: PacketTunnelProvider?
+    private var listener: NWListener?
+
+    init(provider: PacketTunnelProvider) {
+        self.provider = provider
+    }
+
+    func start() {
+        guard let port = NWEndpoint.Port(rawValue: Self.port) else { return }
+        do {
+            let params = NWParameters.tcp
+            params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: port)
+            let listener = try NWListener(using: params)
+            listener.newConnectionHandler = { [weak self] connection in
+                self?.accept(connection)
+            }
+            listener.start(queue: Self.queue)
+            self.listener = listener
+            NSLog("[WeakNetExt] 控制面已启动 127.0.0.1:\(Self.port)")
+        } catch {
+            NSLog("[WeakNetExt] 控制面监听失败: \(error)")
+        }
+    }
+
+    func stop() {
+        listener?.cancel()
+        listener = nil
+    }
+
+    // MARK: - 极简 HTTP/1.1（只在收到完整头 + 完整 body 时下发）
+
+    private func accept(_ connection: NWConnection) {
+        connection.start(queue: Self.queue)
+        receive(connection, buffer: Data())
+    }
+
+    private func receive(_ connection: NWConnection, buffer: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 1 << 16) {
+            [weak self] data, _, isComplete, error in
+            guard let self else { return }
+            var buf = buffer
+            if let data { buf.append(data) }
+            if let request = Self.parse(buf) {
+                self.route(connection, request)
+            } else if isComplete || error != nil || buf.count > (1 << 20) {
+                connection.cancel()
+            } else {
+                self.receive(connection, buffer: buf)
+            }
+        }
+    }
+
+    private struct Request {
+        let method: String
+        let path: String
+        let body: [String: Any]
+    }
+
+    private static func parse(_ data: Data) -> Request? {
+        guard let headerEnd = data.range(of: Data("\r\n\r\n".utf8)) else { return nil }
+        let header = String(decoding: data[..<headerEnd.lowerBound], as: UTF8.self)
+        let lines = header.split(separator: "\r\n")
+        guard let requestLine = lines.first else { return nil }
+        let parts = requestLine.split(separator: " ")
+        guard parts.count >= 2 else { return nil }
+        var contentLength = 0
+        for line in lines.dropFirst() where line.lowercased().hasPrefix("content-length:") {
+            let value = line.split(separator: ":", maxSplits: 1).last ?? ""
+            contentLength = Int(value.trimmingCharacters(in: .whitespaces)) ?? 0
+        }
+        let bodyStart = headerEnd.upperBound
+        guard data.count - bodyStart >= contentLength else { return nil }
+        let bodyData = data[bodyStart ..< (bodyStart + contentLength)]
+        let json = (try? JSONSerialization.jsonObject(with: bodyData)) as? [String: Any] ?? [:]
+        return Request(method: String(parts[0]), path: String(parts[1]), body: json)
+    }
+
+    private func route(_ connection: NWConnection, _ request: Request) {
+        switch "\(request.method) \(request.path)" {
+        case "GET /health":
+            reply(connection, ["ok": true, "app": "weaknet-ext", "port": Int(Self.port)])
+
+        case "GET /status":
+            var payload: [String: Any] = [
+                "running": TunnelState.shared.isRunning,
+                "paused": TunnelState.shared.isPaused,
+                "delayModel": TunnelState.shared.delayModel,
+                "lossModel": TunnelState.shared.lossModel,
+            ]
+            if let id = TunnelState.shared.activeProfileId {
+                payload["activeProfileId"] = id
+            }
+            reply(connection, payload)
+
+        case "POST /apply":
+            let profileId = request.body["profileId"] as? String
+            let delay = request.body["delayModel"] as? String
+            let loss = request.body["lossModel"] as? String
+            let condition = request.body["condition"] as? [String: Any] ?? [:]
+            // 管线替换与 provider 状态都按主队列串行，避免与 start/stopTunnel 竞态
+            DispatchQueue.main.async { [weak self] in
+                let ok = self?.provider?.applyCondition(
+                    profileId: profileId,
+                    delayModel: delay,
+                    lossModel: loss,
+                    conditionMap: condition
+                ) ?? false
+                self?.reply(connection, ["ok": ok, "profileId": profileId ?? ""])
+            }
+
+        default:
+            reply(connection, ["error": "未知接口: \(request.method) \(request.path)"], status: 404)
+        }
+    }
+
+    private func reply(_ connection: NWConnection, _ payload: [String: Any], status: Int = 200) {
+        let body = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{}".utf8)
+        var head = "HTTP/1.1 \(status) \(status == 200 ? "OK" : "Err")\r\n"
+        head += "Content-Type: application/json\r\n"
+        head += "Content-Length: \(body.count)\r\n"
+        head += "Connection: close\r\n\r\n"
+        var out = Data(head.utf8)
+        out.append(body)
+        connection.send(content: out, completion: .contentProcessed { _ in
+            connection.cancel()
+        })
     }
 }
